@@ -37,6 +37,7 @@ class UltimateConverterApp:
         self.cover_image_path = tk.StringVar(value="")
         self.log_queue = queue.Queue()
         self._snapping = False
+        self._last_format_was_video = self.output_format.get() in VIDEO_FORMATS
 
         self.create_layout()
         self.root.after(100, self.process_log_queue)
@@ -360,6 +361,10 @@ AUDIO FILTER:
             self.lbl_simple_info.config(text=str(crf))
 
     def on_format_change(self, event=None):
+        is_video = self.output_format.get() in VIDEO_FORMATS
+        if is_video != self._last_format_was_video:
+            self.quality_linked.set(80 if is_video else 6)
+        self._last_format_was_video = is_video
         self.check_format_selection()
         self.update_labels()
 
