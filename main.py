@@ -428,7 +428,16 @@ AUDIO FILTER:
     def process_log_queue(self):
         try:
             while True:
-                self.append_log(self.log_queue.get_nowait())
+                event = self.log_queue.get_nowait()
+                kind = event[0]
+                if kind == "log":
+                    self.append_log(event[1])
+                elif kind == "status":
+                    self.status_label.config(text=event[1])
+                elif kind == "progress":
+                    self.progress.config(value=event[1])
+                elif kind == "finished":
+                    self.finish_conversion(event[1], event[2])
         except queue.Empty:
             pass
         self.root.after(100, self.process_log_queue)
@@ -447,7 +456,8 @@ AUDIO FILTER:
                 text=f"{len(self.file_paths)} files"
             )
 
-    def get_resolution_scale(self):
+    @staticmethod
+    def get_resolution_scale(resolution):
         return {
             "Original": None,
             "4K": "3840:2160",
@@ -455,39 +465,58 @@ AUDIO FILTER:
             "720p": "1280:720",
             "480p": "854:480",
             "360p": "640:360"
-        }.get(self.resolution.get())
+        }.get(resolution)
 
     def get_source_video_bitrate(self, filepath):
+        # Prefer the video stream bitrate, then container bitrate. If both
+        # are absent, estimate from file size and duration.
+        probes = [
+            ["-select_streams", "v:0", "-show_entries", "stream=bit_rate"],
+            ["-show_entries", "format=bit_rate"]
+        ]
+        for options in probes:
+            try:
+                result = subprocess.run(
+                    ["ffprobe", "-v", "error", *options,
+                     "-of", "default=noprint_wrappers=1:nokey=1", filepath],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, check=False
+                )
+                value = result.stdout.strip()
+                if value and value.isdigit() and int(value) > 0:
+                    return int(value)
+            except OSError:
+                break
         try:
-            cmd = [
-                "ffprobe", "-v", "error", "-select_streams", "v:0",
-                "-show_entries", "stream=bit_rate",
-                "-of", "default=noprint_wrappers=1:nokey=1", filepath
-            ]
             result = subprocess.run(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                ["ffprobe", "-v", "error", "-show_entries",
+                 "format=duration", "-of",
+                 "default=noprint_wrappers=1:nokey=1", filepath],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, check=False
             )
-            if result.stdout.strip():
-                return int(result.stdout.strip())
+            duration = float(result.stdout.strip())
+            if duration > 0:
+                return int(os.path.getsize(filepath) * 8 / duration)
         except (OSError, ValueError):
             pass
         return None
 
-    def get_simple_audio_bitrate(self):
+    @staticmethod
+    def get_simple_audio_bitrate(settings):
         index = max(0, min(
-            len(AUDIO_BITRATES) - 1, self.quality_linked.get()
+            len(AUDIO_BITRATES) - 1, settings["quality_linked"]
         ))
         return AUDIO_BITRATES[index]
 
-    def get_ffmpeg_command(self, input_path, output_path):
-        fmt = self.output_format.get().lower()
+    def get_ffmpeg_command(self, input_path, output_path, settings):
+        fmt = settings["output_format"].lower()
         cmd = ["ffmpeg", "-y"]
         input_ext = os.path.splitext(input_path)[1].lower()
         is_audio_input = input_ext in AUDIO_INPUT_EXTENSIONS
 
         if fmt in VIDEO_FORMATS:
-            cover = self.cover_image_path.get()
+            cover = settings["cover_image_path"]
             if is_audio_input:
                 if cover and os.path.exists(cover):
                     cmd.extend(["-loop", "1", "-i", cover])
@@ -500,38 +529,49 @@ AUDIO FILTER:
             else:
                 cmd.extend(["-i", input_path, "-map", "0"])
 
-            codec_name = self.video_codec.get().split(" ")[0]
+            codec_name = settings["video_codec"].split(" ")[0]
             cmd.extend(["-c:v", codec_name])
-            if codec_name == "libsvtav1":
+            if codec_name in {"libx264", "libx265"}:
+                cmd.extend(["-preset", "fast"])
+            elif codec_name == "libsvtav1":
                 # SVT-AV1 uses numeric presets (0 = slowest, 13 = fastest).
                 cmd.extend(["-preset", "8"])
-            else:
-                cmd.extend(["-preset", "fast"])
+            elif codec_name == "libaom-av1":
+                cmd.extend(["-cpu-used", "6"])
+            elif codec_name == "libvpx-vp9":
+                cmd.extend(["-deadline", "good", "-cpu-used", "4"])
 
             if self.advanced_mode.get():
-                percent = self.quality_video_percent.get()
+                percent = settings["quality_video_percent"]
                 source_bitrate = self.get_source_video_bitrate(input_path)
                 if source_bitrate:
                     target = max(1, int(source_bitrate * percent / 100) // 1000)
                     cmd.extend(["-b:v", f"{target}k"])
                 else:
+                    # Use a conservative fallback only when ffprobe cannot
+                    # determine any usable source bitrate.
                     cmd.extend(["-b:v", "5000k"])
             else:
-                value = self.quality_linked.get()
+                value = settings["quality_linked"]
                 crf = int(51 - (value / 100) * 33)
                 cmd.extend(["-crf", str(crf)])
 
-            scale = self.get_resolution_scale()
+            scale = self.get_resolution_scale(settings["resolution"])
             if scale:
-                cmd.extend(["-vf", f"scale={scale}"])
+                width, height = scale.split(":")
+                video_filter = (
+                    f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                    f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+                )
+                cmd.extend(["-vf", video_filter])
 
-            audio_codec = self.audio_codec.get().split(" ")[0]
+            audio_codec = settings["audio_codec"].split(" ")[0]
             bitrate = (
-                self.quality_audio_bitrate.get()
-                if self.advanced_mode.get()
-                else self.get_simple_audio_bitrate()
+                settings["quality_audio_bitrate"]
+                if settings["advanced_mode"]
+                else self.get_simple_audio_bitrate(settings)
             )
-            if self.bass_boost.get():
+            if settings["bass_boost"]:
                 cmd.extend(["-af", "bass=g=10"])
             cmd.extend(["-c:a", audio_codec, "-b:a", f"{bitrate}k"])
             if fmt == "mp4":
@@ -542,9 +582,9 @@ AUDIO FILTER:
                 cmd.extend(["-af", "bass=g=10"])
 
             bitrate = (
-                self.quality_audio_bitrate.get()
-                if self.advanced_mode.get()
-                else self.get_simple_audio_bitrate()
+                settings["quality_audio_bitrate"]
+                if settings["advanced_mode"]
+                else self.get_simple_audio_bitrate(settings)
             )
 
             audio_codec = {
@@ -573,36 +613,70 @@ AUDIO FILTER:
             )
             return
 
+        settings = {
+            "output_format": self.output_format.get(),
+            "video_codec": self.video_codec.get(),
+            "audio_codec": self.audio_codec.get(),
+            "resolution": self.resolution.get(),
+            "advanced_mode": self.advanced_mode.get(),
+            "quality_linked": self.quality_linked.get(),
+            "quality_video_percent": self.quality_video_percent.get(),
+            "quality_audio_bitrate": self.quality_audio_bitrate.get(),
+            "bass_boost": self.bass_boost.get(),
+            "cover_image_path": self.cover_image_path.get(),
+        }
+        validation_error = self.validate_settings(settings)
+        if validation_error:
+            messagebox.showerror("Incompatible settings", validation_error)
+            return
+
         self.btn_convert.config(state="disabled")
         self.progress.config(value=0)
         self.log_text.config(state="normal")
         self.log_text.delete(1.0, tk.END)
         self.log_text.config(state="disabled")
 
-        # Snapshot the selected files; settings remain available to the
-        # existing command builder while the worker processes the batch.
         files = list(self.file_paths)
         threading.Thread(
-            target=self.process_files, args=(files,), daemon=True
+            target=self.process_files, args=(files, settings), daemon=True
         ).start()
 
-    def process_files(self, files):
+    @staticmethod
+    def validate_settings(settings):
+        fmt = settings["output_format"]
+        video_codec = settings["video_codec"].split(" ")[0]
+        audio_codec = settings["audio_codec"].split(" ")[0]
+        if fmt == "webm":
+            if video_codec != "libvpx-vp9":
+                return "WebM requires the VP9 video codec."
+            if audio_codec not in {"libopus", "libvorbis"}:
+                return "WebM requires Opus or Vorbis audio."
+        elif fmt == "mp4" and audio_codec not in {"aac"}:
+            return "MP4 output currently requires AAC audio."
+        elif fmt == "avi" and video_codec not in {"libx264"}:
+            return "AVI output currently supports the H.264 video choice only."
+        elif fmt == "mov" and video_codec not in {"libx264", "libx265"}:
+            return "MOV output currently supports H.264 or HEVC video."
+        return None
+
+    def process_files(self, files, settings):
         total_files = len(files)
         success_count = 0
 
         for index, input_file in enumerate(files):
-            self.log_queue.put(f"--- {os.path.basename(input_file)} ---")
-            self.root.after(
-                0,
-                lambda name=os.path.basename(input_file):
-                    self.status_label.config(text=f"Processing {name}...")
-            )
+            self.log_queue.put(("log", f"--- {os.path.basename(input_file)} ---"))
+            self.log_queue.put(("status", f"Processing {os.path.basename(input_file)}..."))
             output_file = (
                 os.path.splitext(input_file)[0]
-                + "." + self.output_format.get()
+                + "." + settings["output_format"]
             )
+            if os.path.normcase(os.path.abspath(output_file)) == os.path.normcase(
+                os.path.abspath(input_file)
+            ):
+                stem, extension = os.path.splitext(output_file)
+                output_file = f"{stem}_converted{extension}"
             try:
-                command = self.get_ffmpeg_command(input_file, output_file)
+                command = self.get_ffmpeg_command(input_file, output_file, settings)
                 process = subprocess.Popen(
                     command, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, universal_newlines=True,
@@ -613,27 +687,21 @@ AUDIO FILTER:
                         if any(term in line for term in (
                             "Duration", "time=", "Error"
                         )):
-                            self.log_queue.put(line.strip())
+                            self.log_queue.put(("log", line.strip()))
                 process.wait()
                 if process.returncode == 0:
                     success_count += 1
                 else:
-                    self.log_queue.put(
-                        f"FFmpeg exited with code {process.returncode}"
-                    )
+                    self.log_queue.put((
+                        "log", f"FFmpeg exited with code {process.returncode}"
+                    ))
             except Exception as error:
-                self.log_queue.put(f"Error: {error}")
+                self.log_queue.put(("log", f"Error: {error}"))
 
             progress_value = int(((index + 1) / total_files) * 100)
-            self.root.after(
-                0, lambda value=progress_value:
-                    self.progress.config(value=value)
-            )
+            self.log_queue.put(("progress", progress_value))
 
-        self.root.after(
-            0, lambda count=success_count, total=total_files:
-                self.finish_conversion(count, total)
-        )
+        self.log_queue.put(("finished", success_count, total_files))
 
     def finish_conversion(self, success_count, total_files):
         self.status_label.config(text="Done")
