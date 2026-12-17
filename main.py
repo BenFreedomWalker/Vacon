@@ -527,7 +527,7 @@ AUDIO FILTER:
                     ])
                 cmd.extend(["-i", input_path, "-map", "0:v", "-map", "1:a", "-shortest"])
             else:
-                cmd.extend(["-i", input_path, "-map", "0"])
+                cmd.extend(["-i", input_path, "-map", "0:v?", "-map", "0:a?"])
 
             codec_name = settings["video_codec"].split(" ")[0]
             cmd.extend(["-c:v", codec_name])
@@ -653,10 +653,16 @@ AUDIO FILTER:
                 return "WebM requires Opus or Vorbis audio."
         elif fmt == "mp4" and audio_codec not in {"aac"}:
             return "MP4 output currently requires AAC audio."
-        elif fmt == "avi" and video_codec not in {"libx264"}:
-            return "AVI output currently supports the H.264 video choice only."
-        elif fmt == "mov" and video_codec not in {"libx264", "libx265"}:
-            return "MOV output currently supports H.264 or HEVC video."
+        elif fmt == "avi":
+            if video_codec != "libx264":
+                return "AVI output currently supports the H.264 video choice only."
+            if audio_codec not in {"aac", "libmp3lame"}:
+                return "AVI output requires AAC or MP3 audio."
+        elif fmt == "mov":
+            if video_codec not in {"libx264", "libx265"}:
+                return "MOV output currently supports H.264 or HEVC video."
+            if audio_codec != "aac":
+                return "MOV output currently requires AAC audio."
         return None
 
     def process_files(self, files, settings):
