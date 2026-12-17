@@ -541,7 +541,7 @@ AUDIO FILTER:
             elif codec_name == "libvpx-vp9":
                 cmd.extend(["-deadline", "good", "-cpu-used", "4"])
 
-            if self.advanced_mode.get():
+            if settings["advanced_mode"]:
                 percent = settings["quality_video_percent"]
                 source_bitrate = self.get_source_video_bitrate(input_path)
                 if source_bitrate:
@@ -578,7 +578,7 @@ AUDIO FILTER:
                 cmd.extend(["-movflags", "+faststart"])
         else:
             cmd.extend(["-i", input_path])
-            if self.bass_boost.get():
+            if settings["bass_boost"]:
                 cmd.extend(["-af", "bass=g=10"])
 
             bitrate = (
