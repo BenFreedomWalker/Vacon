@@ -100,7 +100,7 @@ class UltimateConverterApp:
             self.frame_video_codec, textvariable=self.video_codec,
             values=[
                 "libx264 (AVC)", "libx265 (HEVC)",
-                "libaom-av1 (AV1)", "libvpx-vp9"
+                "libaom-av1 (AV1)", "libsvtav1 (SVT-AV1)", "libvpx-vp9"
             ],
             state="readonly", width=15
         )
@@ -297,7 +297,7 @@ class UltimateConverterApp:
 WHAT THIS TOOL CAN DO:
 1. Video to Audio: Extract sound from videos.
 2. Audio to Audio: Convert between audio formats.
-3. Video to Video: Convert containers and codecs.
+3. Video to Video: Convert containers and codecs, including SVT-AV1.
 4. Audio to Video: Create a video using a cover image or black screen.
 
 HOW TO USE:
@@ -501,7 +501,12 @@ AUDIO FILTER:
                 cmd.extend(["-i", input_path, "-map", "0"])
 
             codec_name = self.video_codec.get().split(" ")[0]
-            cmd.extend(["-c:v", codec_name, "-preset", "fast"])
+            cmd.extend(["-c:v", codec_name])
+            if codec_name == "libsvtav1":
+                # SVT-AV1 uses numeric presets (0 = slowest, 13 = fastest).
+                cmd.extend(["-preset", "8"])
+            else:
+                cmd.extend(["-preset", "fast"])
 
             if self.advanced_mode.get():
                 percent = self.quality_video_percent.get()
