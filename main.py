@@ -22,6 +22,7 @@ class UltimateConverterApp:
         self.root.resizable(True, True)
 
         self.file_paths = []
+        self.output_directory = tk.StringVar(value="")
         self.output_format = tk.StringVar(value="mp3")
         self.video_codec = tk.StringVar(value="libx264 (AVC)")
         self.audio_codec = tk.StringVar(value="aac")
@@ -71,6 +72,23 @@ class UltimateConverterApp:
             font=("Arial", 8)
         )
         self.lbl_file_count.pack(pady=2)
+
+        frame_output = tk.Frame(frame_files)
+        frame_output.pack(fill="x", pady=(4, 0))
+        tk.Label(frame_output, text="Save to:").pack(side="left")
+        self.lbl_output_directory = tk.Label(
+            frame_output, text="Same as source", fg="gray",
+            font=("Arial", 8), anchor="w"
+        )
+        self.lbl_output_directory.pack(
+            side="left", fill="x", expand=True, padx=4
+        )
+        tk.Button(
+            frame_output, text="Choose...", command=self.select_output_directory
+        ).pack(side="right")
+        tk.Button(
+            frame_output, text="Clear", command=self.clear_output_directory
+        ).pack(side="right", padx=(0, 3))
 
         frame_settings = tk.LabelFrame(
             self.frame_left, text="Conversion Settings", padx=5, pady=5
@@ -302,9 +320,11 @@ WHAT THIS TOOL CAN DO:
 
 HOW TO USE:
 1. Select one or more media files.
-2. Choose the output format and, for video, codecs and resolution.
-3. For audio-to-video conversion, optionally select a cover image.
-4. Choose Simple or Advanced quality mode and start conversion.
+2. Optionally choose a separate output directory; otherwise files are
+   saved beside their source files.
+3. Choose the output format and, for video, codecs and resolution.
+4. For audio-to-video conversion, optionally select a cover image.
+5. Choose Simple or Advanced quality mode and start conversion.
 
 QUALITY CONTROL:
 
@@ -403,6 +423,23 @@ AUDIO FILTER:
                 from_=0, to=len(AUDIO_BITRATES) - 1, resolution=1
             )
             self.quality_linked.set(6)
+
+    def select_output_directory(self):
+        directory = filedialog.askdirectory(
+            title="Choose Output Directory",
+            mustexist=True
+        )
+        if directory:
+            self.output_directory.set(directory)
+            self.lbl_output_directory.config(
+                text=directory, fg="green"
+            )
+
+    def clear_output_directory(self):
+        self.output_directory.set("")
+        self.lbl_output_directory.config(
+            text="Same as source", fg="gray"
+        )
 
     def select_cover_image(self):
         file_path = filedialog.askopenfilename(
@@ -624,6 +661,7 @@ AUDIO FILTER:
             "quality_audio_bitrate": self.quality_audio_bitrate.get(),
             "bass_boost": self.bass_boost.get(),
             "cover_image_path": self.cover_image_path.get(),
+            "output_directory": self.output_directory.get(),
         }
         validation_error = self.validate_settings(settings)
         if validation_error:
@@ -635,6 +673,14 @@ AUDIO FILTER:
         self.log_text.config(state="normal")
         self.log_text.delete(1.0, tk.END)
         self.log_text.config(state="disabled")
+
+        output_directory = settings["output_directory"]
+        if output_directory and not os.path.isdir(output_directory):
+            messagebox.showerror(
+                "Invalid output directory",
+                "The selected output directory no longer exists."
+            )
+            return
 
         files = list(self.file_paths)
         threading.Thread(
@@ -672,9 +718,14 @@ AUDIO FILTER:
         for index, input_file in enumerate(files):
             self.log_queue.put(("log", f"--- {os.path.basename(input_file)} ---"))
             self.log_queue.put(("status", f"Processing {os.path.basename(input_file)}..."))
-            output_file = (
-                os.path.splitext(input_file)[0]
+            output_name = (
+                os.path.splitext(os.path.basename(input_file))[0]
                 + "." + settings["output_format"]
+            )
+            output_directory = settings["output_directory"]
+            output_file = os.path.join(
+                output_directory or os.path.dirname(input_file),
+                output_name
             )
             if os.path.normcase(os.path.abspath(output_file)) == os.path.normcase(
                 os.path.abspath(input_file)
